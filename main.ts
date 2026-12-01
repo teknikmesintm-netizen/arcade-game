@@ -8,7 +8,7 @@
 // tree and the screenshots itself against the same caps, and exits 1.
 // Anything else is rethrown.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError } from './vendor/makefun-game.ts';
@@ -114,11 +114,39 @@ function findRefusals(outDir: string): string[] {
   return refusals;
 }
 
+// Clear only the entries inside the output directory, never the directory
+// itself. In the grader OUT_DIR is /output, a root-owned mount point the
+// program cannot remove, rename, recreate or chmod (EACCES/EPERM, exit 1).
+// It starts empty, so clearing means removing only the entries inside it.
+function clearOutDir(outDir: string): void {
+  mkdirSync(outDir, { recursive: true });
+  for (const name of readdirSync(outDir)) {
+    rmSync(join(outDir, name), { recursive: true, force: true });
+  }
+}
+
+// Make every file under the output directory mode 0644 and every directory
+// mode 0755, so the grader (which reads the output as another user) can
+// read and enter everything. The directory itself is never chmodded: in
+// the grader it is the root-owned /output mount point.
+function makeWorldReadable(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    const st = lstatSync(full);
+    if (st.isDirectory()) {
+      chmodSync(full, 0o755);
+      makeWorldReadable(full);
+    } else if (st.isFile()) {
+      chmodSync(full, 0o644);
+    }
+  }
+}
+
 function main(): void {
-  rmSync(OUT_DIR, { recursive: true, force: true });
-  mkdirSync(OUT_DIR, { recursive: true });
+  clearOutDir(OUT_DIR);
   cpSync(join(REPO_DIR, 'game'), join(OUT_DIR, 'game'), { recursive: true });
   cpSync(join(REPO_DIR, 'screenshots'), join(OUT_DIR, 'screenshots'), { recursive: true });
+  makeWorldReadable(OUT_DIR);
   let dossier: Uint8Array;
   try {
     dossier = buildDossier(OUT_DIR, CAPS);
@@ -133,6 +161,9 @@ function main(): void {
     throw err;
   }
   writeFileSync(join(OUT_DIR, 'dossier.json'), dossier);
+  // writeFileSync honours the umask, which need not be 022: make the
+  // dossier explicitly world-readable, as the grader requires (0644).
+  chmodSync(join(OUT_DIR, 'dossier.json'), 0o644);
 }
 
 main();
